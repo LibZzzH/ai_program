@@ -12,9 +12,30 @@ from utils.config import get_available_minutes
 def render_sidebar():
     with st.sidebar:
         render_streak_section()
+        render_timebank_section()
         render_navigation()
         render_daily_egg()
         render_theme_toggle()
+        render_logout_button()
+
+
+def render_logout_button():
+    """侧边栏底部的退出登录按钮（Streamlit 原生，比 JS 注入的顶栏按钮更可靠）。"""
+    st.markdown("---")
+    if st.button("🚪 退出登录", use_container_width=True, key="sidebar_logout_btn"):
+        from services.auth import clear_remember_token
+        from services.calibration import clear_engine_cache
+        cu = st.session_state.get("current_user")
+        if cu:
+            uid = cu.get("id") if isinstance(cu, dict) else (cu.id if hasattr(cu, "id") else "")
+            if uid:
+                clear_remember_token(uid)
+        clear_engine_cache()
+        st.session_state.logged_in = False
+        st.session_state.current_user = None
+        st.session_state.rt_token = ""
+        st.query_params.clear()
+        st.rerun()
 
 
 def render_sidebar_status(today_tasks):
@@ -123,6 +144,7 @@ def render_navigation():
         ("\U0001f4ca  \u5386\u53f2\u590d\u76d8", "history"),
         ("\U0001f4dd  \u5168\u90e8\u4efb\u52a1", "all_tasks"),
         ("\U0001f3c6  \u5fbd\u7ae0\u5899", "badges"),
+        ("\U0001f9e0  \u4eba\u683c\u5206\u6790", "personality"),
         ("\u23f1  \u5feb\u901f\u8ba1\u65f6", "quick_timer"),
         ("\u2699\ufe0f  \u8bbe\u7f6e", "settings"),
     ]
@@ -209,6 +231,52 @@ def render_streak_section():
             )
 
     render_achievements_popover()
+
+
+def render_timebank_section():
+    """时间银行侧边栏卡片。"""
+    from services.timebank import get_balance, get_rewards
+
+    bank = get_balance()
+    balance = bank["balance"]
+    rewards = get_rewards()
+
+    with st.container(border=True):
+        # 标题行
+        st.markdown(
+            f'<div style="display:flex;align-items:baseline;gap:6px;margin-bottom:8px;">'
+            f'<span style="font-size:15px;">🏦</span>'
+            f'<span style="font-size:11px;color:var(--text-secondary);">时间银行</span>'
+            f'<span style="margin-left:auto;font-size:18px;font-weight:700;color:var(--text-strong);">{balance}</span>'
+            f'<span style="font-size:11px;color:var(--text-secondary);">分钟</span>'
+            f'</div>',
+            unsafe_allow_html=True
+        )
+
+        # 累计统计
+        st.markdown(
+            f'<div style="display:flex;gap:12px;margin-bottom:8px;">'
+            f'<span style="font-size:11px;color:var(--green);">+{bank["earned_total"]} 存入</span>'
+            f'<span style="font-size:11px;color:var(--tag-red-text);">-{bank["spent_total"]} 消耗</span>'
+            f'<span style="font-size:11px;color:var(--text-muted);">最高 {bank["best_balance"]}</span>'
+            f'</div>',
+            unsafe_allow_html=True
+        )
+
+        # 兑换区
+        for r in rewards:
+            can = r["can_redeem"]
+            btn_label = f"{r['icon']} {r['name']} · {r['cost_minutes']}分钟"
+            if not can:
+                btn_label += " 🔒"
+            if st.button(btn_label, use_container_width=True, key=f"redeem_{r['id']}", disabled=not can):
+                from services.timebank import redeem_reward
+                result = redeem_reward(r["id"])
+                if result["success"]:
+                    st.toast(f"✅ {result['message']}", icon="🎉")
+                    st.rerun()
+                else:
+                    st.toast(f"⚠️ {result['message']}", icon="😅")
 
 
 def render_daily_egg():

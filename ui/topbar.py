@@ -34,14 +34,6 @@ def render_topbar():
         display: flex; align-items: center; gap: 10px;
         font-size: 13px; color: var(--text-strong);
     }
-    .fixed-topbar-logout {
-        background: none; border: 1px solid var(--border); border-radius: 6px;
-        padding: 4px 14px; font-size: 12px; color: var(--text-secondary); cursor: pointer;
-        transition: all 0.15s; font-family: inherit;
-    }
-    .fixed-topbar-logout:hover {
-        background: var(--quote-bg); border-color: var(--tag-red-bg); color: var(--tag-red-text);
-    }
     .main .block-container {
         padding-top: 60px !important;
     }
@@ -54,7 +46,6 @@ def render_topbar():
         '<div class="fixed-topbar-user">'
         + avatar +
         '<span>' + user_name + '</span>'
-        '<button class="fixed-topbar-logout" onclick="window.location.href=\'?logout=1\'">🚪 退出</button>'
         '</div>'
         '</div>'
     )
@@ -75,10 +66,12 @@ def render_topbar():
                 topbar.style.left = '0px';
             }
         }
+
         adjustTopbar();
         setTimeout(adjustTopbar, 100);
         setTimeout(adjustTopbar, 500);
         setTimeout(adjustTopbar, 1000);
+
         var sidebar = parent.document.querySelector('[data-testid="stSidebar"]');
         if (sidebar) {
             var observer = new MutationObserver(adjustTopbar);

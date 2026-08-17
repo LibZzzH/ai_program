@@ -124,7 +124,6 @@ def call_ai_api(prompt, provider, system_prompt=None):
         ],
         temperature=0.8,
         max_tokens=300,
-        response_format={"type": "json_object"},
     )
     return response.choices[0].message.content
 
@@ -226,10 +225,12 @@ def _generate_ai_quote():
     import streamlit as st
     from utils.config import get_ai_provider
 
+    quote_system_prompt = "你是一个毒舌但内心温暖的时间管理教练。直接输出一句话鸡汤，不要加引号、署名或任何前缀。只输出这句话本身。"
+
     preferred_id, preferred_provider = get_ai_provider()
     if preferred_provider and preferred_provider.get("api_key"):
         try:
-            result = call_ai_api(_DAILY_QUOTE_PROMPT, preferred_provider)
+            result = call_ai_api(_DAILY_QUOTE_PROMPT, preferred_provider, system_prompt=quote_system_prompt)
             if result:
                 return result.strip()
         except Exception:
@@ -244,7 +245,7 @@ def _generate_ai_quote():
         if not provider.get("api_key"):
             continue
         try:
-            result = call_ai_api(_DAILY_QUOTE_PROMPT, provider)
+            result = call_ai_api(_DAILY_QUOTE_PROMPT, provider, system_prompt=quote_system_prompt)
             if result:
                 return result.strip()
         except Exception:

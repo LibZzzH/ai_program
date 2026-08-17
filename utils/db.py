@@ -21,10 +21,11 @@ def get_current_user_id():
 
 
 def get_connection():
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = sqlite3.connect(str(DB_PATH), timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=10000")
     return conn
 
 
@@ -107,7 +108,15 @@ def _migrate_settings_primary_key(conn):
         raise
 
 
+_db_initialized_for_path = None
+
+
 def init_db():
+    """初始化数据库。对同一个 DB_PATH 只初始化一次，重复调用直接返回。"""
+    global _db_initialized_for_path
+    db_path_str = str(DB_PATH)
+    if _db_initialized_for_path == db_path_str:
+        return
     conn = get_connection()
     try:
         conn.executescript("""
@@ -189,6 +198,7 @@ def init_db():
 
         _migrate_settings_primary_key(conn)
         conn.commit()
+        _db_initialized_for_path = str(DB_PATH)
     except Exception:
         conn.rollback()
         logger.exception("Database initialization failed")

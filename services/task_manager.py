@@ -24,10 +24,32 @@ def complete_task(task_id, actual_minutes=None, user_id=None):
     if actual_minutes is not None:
         task_dao.set_actual_minutes(task_id, actual_minutes, user_id=uid)
 
+    # 获取任务信息（用于时间银行结算和后续处理）
+    task = task_dao.get_task_by_id(task_id, user_id=uid)
+
     from services.streak import record_completion
     from services.achievements import check_and_award
     record_completion(uid)
-    check_and_award(uid)
+    new_badges = check_and_award(uid)
+
+    # 时间银行结算
+    timebank_result = None
+    if task and actual_minutes is not None:
+        from services.timebank import settle_task
+        timebank_result = settle_task(
+            task_id=task_id,
+            estimated_minutes=task.get("estimated_minutes", 0),
+            actual_minutes=actual_minutes,
+            category=task.get("category", ""),
+            description=task.get("description", ""),
+            user_id=uid,
+        )
+
+    return {
+        "task": task,
+        "new_badges": new_badges,
+        "timebank": timebank_result,
+    }
 
 
 def edit_task(task_id, category=None, description=None, estimated_minutes=None, notes=None, created_date=None, user_id=None):
@@ -64,29 +86,14 @@ def get_category_stats(user_id=None):
 
 
 def generate_demo_data(user_id=None):
+    """生成演示数据。使用单连接 + 事务批量插入，避免 database is locked 错误。"""
     uid = _uid(user_id)
     from datetime import date, timedelta, datetime as dt
-    from dao.task_dao import add_task, get_task_count, delete_all_tasks
-
-    existing = get_task_count(uid)
-    if existing > 0:
-        return False, f"已有 {existing} 条真实任务，演示数据仅在空白账户下生成"
+    from utils.db import db_connection
 
     today = date.today()
     today_str = today.isoformat()
     yesterday = (today - timedelta(days=1)).isoformat()
-    now = dt.now()
-
-    def _add(cat, desc, est, created_date, status="todo", actual=None, notes="", scheduled_start=None):
-        task_id = add_task(cat, desc, est, created_date=created_date, scheduled_start=scheduled_start, notes=notes, user_id=uid)
-        if task_id and status == "doing":
-            start_task(task_id, user_id=uid)
-        if task_id and status == "done":
-            from dao.task_dao import update_task_status, set_actual_minutes
-            update_task_status(task_id, "done", user_id=uid, end_time=created_date)
-            if actual:
-                set_actual_minutes(task_id, actual, user_id=uid)
-        return task_id
 
     history_tasks = [
         ("PPT", "Q4 战略汇报 PPT", 30, 78, "结构定了，差美化"),
@@ -113,11 +120,6 @@ def generate_demo_data(user_id=None):
         ("阅读", "读产品文档", 20, 25, "新竞品分析"),
     ]
 
-    for i, (cat, desc, est, act, notes) in enumerate(history_tasks):
-        day_offset = max(0, 22 - i)
-        task_date = (today - timedelta(days=day_offset)).isoformat()
-        _add(cat, desc, est, task_date, status="done", actual=act, notes=notes)
-
     today_demo = [
         ("编程", "实现用户反馈功能", 45, today_str, "todo", "后台接口已经有了，只差前端", "09:00"),
         ("写作", "本周工作总结", 30, today_str, "todo", "记得把上周遗留的也写上", "09:45"),
@@ -130,9 +132,6 @@ def generate_demo_data(user_id=None):
         ("阅读", "技术周报", 20, today_str, "todo", "这周的 AI 资讯", "16:00"),
     ]
 
-    for cat, desc, est, created_date, status, notes, scheduled_start in today_demo:
-        _add(cat, desc, est, created_date, status=status, notes=notes, scheduled_start=scheduled_start)
-
     yesterday_demo = [
         ("编程", "代码审查", 30, yesterday, "done", 42, "审查了 3 个 PR，发现 2 个潜在问题"),
         ("写作", "日报", 10, yesterday, "done", 12, "今天效率还行"),
@@ -140,13 +139,63 @@ def generate_demo_data(user_id=None):
         ("设计", "图标资源整理", 20, yesterday, "done", 25, "统一了设计规范"),
     ]
 
-    for cat, desc, est, created_date, status, act, notes in yesterday_demo:
-        _add(cat, desc, est, created_date, status=status, actual=act, notes=notes)
+    total_count = len(history_tasks) + len(today_demo) + len(yesterday_demo)
 
-    return True, f"已注入 {len(history_tasks) + len(today_demo) + len(yesterday_demo)} 条演示数据（含今日计划、历史记录、备注等）"
+    with db_connection(commit=True) as conn:
+        # 先检查是否已有任务
+        row = conn.execute(
+            "SELECT COUNT(*) as cnt FROM tasks WHERE user_id = ?",
+            (uid,),
+        ).fetchone()
+        if row["cnt"] > 0:
+            return False, f"已有 {row['cnt']} 条真实任务，演示数据仅在空白账户下生成"
+
+        # 计算当前最大 sort_order
+        sort_order = 0
+
+        # 插入历史任务（都是已完成的）
+        for i, (cat, desc, est, act, notes) in enumerate(history_tasks):
+            day_offset = max(0, 22 - i)
+            task_date = (today - timedelta(days=day_offset)).isoformat()
+            end_time = f"{task_date} 15:00:00"
+            conn.execute("""
+                INSERT INTO tasks (user_id, category, description, estimated_minutes,
+                    actual_minutes, status, created_date, completed_date,
+                    end_time, notes, sort_order)
+                VALUES (?, ?, ?, ?, ?, 'done', ?, ?, ?, ?, ?)
+            """, (uid, cat, desc, est, act, task_date, task_date, end_time, notes, sort_order))
+            sort_order += 1
+
+        # 插入今日任务
+        for cat, desc, est, created_date, status, notes, scheduled_start in today_demo:
+            start_time = f"{created_date} {scheduled_start}:00" if status == "doing" else None
+            end_time = f"{created_date} {scheduled_start}:00" if status == "done" else None
+            conn.execute("""
+                INSERT INTO tasks (user_id, category, description, estimated_minutes,
+                    status, created_date, start_time, end_time,
+                    scheduled_start, notes, sort_order)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (uid, cat, desc, est, status, created_date, start_time, end_time,
+                  scheduled_start, notes, sort_order))
+            sort_order += 1
+
+        # 插入昨日任务
+        for cat, desc, est, created_date, status, act, notes in yesterday_demo:
+            end_time = f"{created_date} 16:00:00"
+            conn.execute("""
+                INSERT INTO tasks (user_id, category, description, estimated_minutes,
+                    actual_minutes, status, created_date, completed_date,
+                    end_time, notes, sort_order)
+                VALUES (?, ?, ?, ?, ?, 'done', ?, ?, ?, ?, ?)
+            """, (uid, cat, desc, est, act, created_date, created_date, end_time, notes, sort_order))
+            sort_order += 1
+
+    return True, f"已注入 {total_count} 条演示数据（含今日计划、历史记录、备注等）"
 
 
 def clear_demo_data(user_id=None):
-    from dao.task_dao import delete_all_tasks
-    delete_all_tasks(_uid(user_id))
+    uid = _uid(user_id)
+    from utils.db import db_connection
+    with db_connection(commit=True) as conn:
+        conn.execute("DELETE FROM tasks WHERE user_id = ?", (uid,))
     return True, "演示数据已清除"

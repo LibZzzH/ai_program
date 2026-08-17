@@ -26,6 +26,7 @@ from ui.review import render_history_review, render_all_tasks_page, render_quick
 from ui.settings import render_settings_page
 from ui.profile import render_profile_page
 from ui.badges import render_badge_wall
+from ui.personality import render_personality_page
 
 st.set_page_config(
     page_title="时间感知幻觉破除器",
@@ -81,7 +82,33 @@ def init_session_state():
 def main():
     init_session_state()
 
-    if st.query_params.get("logout") == "1":
+    # 兼容新版 streamlit: query_params 值可能是 list
+    def _qp_get(key):
+        val = st.query_params.get(key)
+        if isinstance(val, list):
+            return val[0] if val else None
+        return val
+
+    if _qp_get("logout") == "1":
+        from services.auth import clear_remember_token
+        from services.calibration import clear_engine_cache
+        cu = st.session_state.get("current_user")
+        if cu:
+            uid = cu.get("id") if isinstance(cu, dict) else (cu.id if hasattr(cu, "id") else "")
+            if uid:
+                clear_remember_token(uid)
+        clear_engine_cache()
+        st.session_state.logged_in = False
+        st.session_state.current_user = None
+        st.session_state.rt_token = ""
+        st.query_params.clear()
+        st.session_state._logout_flag = True
+        st.rerun()
+        return
+
+    # 顶栏退出按钮触发的登出（通过组件通信）
+    if st.session_state.get("_logout_trigger"):
+        st.session_state._logout_trigger = False
         from services.auth import clear_remember_token
         from services.calibration import clear_engine_cache
         cu = st.session_state.get("current_user")
@@ -174,6 +201,8 @@ def main():
             st.warning("请先登录")
     elif page == "badges":
         render_badge_wall()
+    elif page == "personality":
+        render_personality_page()
 
     inject_dark_mode_js()
     inject_celebration_trigger()
@@ -933,7 +962,30 @@ def render_actual_input():
             step=5, key="actual_input"
         )
         if st.button("确认", type="primary", key="confirm_actual"):
-            set_actual_minutes(st.session_state.actual_task_id, act)
+            task_id = st.session_state.actual_task_id
+            set_actual_minutes(task_id, act)
+
+            # 时间银行结算
+            from services.timebank import settle_task
+            from dao.task_dao import get_task_by_id
+            task = get_task_by_id(task_id)
+            if task:
+                tb_result = settle_task(
+                    task_id=task_id,
+                    estimated_minutes=task.get("estimated_minutes", 0),
+                    actual_minutes=act,
+                    category=task.get("category", ""),
+                    description=task.get("description", ""),
+                )
+                if tb_result["settled"]:
+                    delta = tb_result["delta"]
+                    if delta > 0:
+                        st.toast(f"🏦 时间银行 +{delta} 分钟（当前余额 {tb_result['balance']} 分钟）", icon="💰")
+                    elif delta < 0:
+                        st.toast(f"🏦 时间银行 {delta} 分钟（当前余额 {tb_result['balance']} 分钟）", icon="💸")
+                    else:
+                        st.toast(f"🏦 分毫不差，时间银行余额 {tb_result['balance']} 分钟", icon="⚖️")
+
             st.session_state.show_actual_input = False
             st.session_state.actual_task_id = None
             st.rerun()

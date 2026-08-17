@@ -75,34 +75,42 @@ def render_history_review():
     else:
         st.info("所选日期范围内暂无已完成任务")
 
-    if len(dates) > 1:
+    # 数据洞察：有已完成任务就显示分类统计；≥2 天数据才显示趋势图
+    if done_tasks:
         from ui.sidebar import render_mini_calendar_heatmap
 
         st.subheader("📈 数据洞察")
-        cal_col, left_col, right_col = st.columns([1.2, 1, 1])
+
+        # 趋势图只有 2 天以上数据才有意义
+        if len(dates) >= 2:
+            cal_col, left_col, right_col = st.columns([1.2, 1, 1])
+        else:
+            # 只有 1 天数据：热力图 + 分类统计（两列布局）
+            cal_col, right_col = st.columns([1.2, 1.5])
 
         with cal_col:
             render_mini_calendar_heatmap()
 
-        with left_col:
-            daily_ratios = []
-            filtered_dates = sorted(set(t['created_date'] for t in range_tasks)) if range_tasks else sorted(dates)
-            for d in filtered_dates:
-                day_tasks = [t for t in done_tasks if t['created_date'] == d]
-                total_est = sum(t['estimated_minutes'] for t in day_tasks)
-                total_act = sum(t['actual_minutes'] for t in day_tasks)
-                ratio = total_act / total_est if total_est > 0 else 0
-                daily_ratios.append({"日期": d, "膨胀系数": ratio})
-            if daily_ratios:
-                st.markdown(
-                    "<div style='font-size:12px;color:var(--timer-meta);margin-bottom:4px;'>📈 膨胀系数趋势</div>",
-                    unsafe_allow_html=True
-                )
-                fig = px.line(pd.DataFrame(daily_ratios), x="日期", y="膨胀系数", markers=True)
-                fig.add_hline(y=1.0, line_dash="dash", line_color="#52B788", annotation_text="理想线")
-                fig.update_traces(line_color="#FF6B35")
-                fig.update_layout(height=280, margin=dict(l=0, r=0, t=10, b=0))
-                st.plotly_chart(fig, use_container_width=True)
+        if len(dates) >= 2:
+            with left_col:
+                daily_ratios = []
+                filtered_dates = sorted(set(t['created_date'] for t in range_tasks)) if range_tasks else sorted(dates)
+                for d in filtered_dates:
+                    day_tasks = [t for t in done_tasks if t['created_date'] == d]
+                    total_est = sum(t['estimated_minutes'] for t in day_tasks)
+                    total_act = sum(t['actual_minutes'] for t in day_tasks)
+                    ratio = total_act / total_est if total_est > 0 else 0
+                    daily_ratios.append({"日期": d, "膨胀系数": ratio})
+                if daily_ratios:
+                    st.markdown(
+                        "<div style='font-size:12px;color:var(--timer-meta);margin-bottom:4px;'>📈 膨胀系数趋势</div>",
+                        unsafe_allow_html=True
+                    )
+                    fig = px.line(pd.DataFrame(daily_ratios), x="日期", y="膨胀系数", markers=True)
+                    fig.add_hline(y=1.0, line_dash="dash", line_color="#52B788", annotation_text="理想线")
+                    fig.update_traces(line_color="#FF6B35")
+                    fig.update_layout(height=280, margin=dict(l=0, r=0, t=10, b=0))
+                    st.plotly_chart(fig, use_container_width=True)
 
         with right_col:
             cat_stats = get_category_stats()
